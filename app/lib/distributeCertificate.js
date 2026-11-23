@@ -15,6 +15,7 @@
 
 import { supabaseAdmin } from './supabaseAdmin'
 import { Resend } from 'resend'
+import { badRequest, forbidden, notFound } from './services/errors'
 
 const EMAIL_FROM = process.env.RESEND_FROM || 'MarksCertify <onboarding@resend.dev>'
 
@@ -50,15 +51,15 @@ export async function distributeCertificate({ certId, institutionId }) {
     .single()
 
   if (certError || !cert) {
-    throw new Error('Certificate not found.')
+    throw notFound('Certificate not found.')
   }
 
   if (cert.institution_id !== institutionId) {
-    throw new Error('Forbidden.')
+    throw forbidden()
   }
 
   if (cert.status === 'revoked') {
-    throw new Error('Cannot distribute a revoked certificate.')
+    throw badRequest('Cannot distribute a revoked certificate.')
   }
 
   const results = { email: null, whatsapp: null }

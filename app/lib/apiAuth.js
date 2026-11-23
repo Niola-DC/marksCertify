@@ -24,10 +24,20 @@ function startSweeper() {
   sweepTimer.unref?.()
 }
 
-// Resolves the Bearer token on a request to { user, institutionId }.
+// Resolves the Bearer token on a request to an "actor" — who is acting,
+// for which institution, through which channel:
+//
+//   { actorId, user, institutionId, role, channel }
+//
+// Services take this actor as their first argument instead of a raw
+// request, so the same service can later be driven by other channels
+// (a partner API key or an OAuth token for the MCP connector) once
+// they're added here. Today the only channel is 'dashboard' (a
+// Supabase Auth session).
+//
 // Returns a Response on any auth failure — callers should check
 // `if (result instanceof Response) return result` before using it.
-export async function requireAdmin(request) {
+export async function resolveActor(request) {
   const authHeader = request.headers.get('Authorization')
   if (!authHeader?.startsWith('Bearer ')) {
     return Response.json({ error: 'Unauthorised' }, { status: 401 })
@@ -69,8 +79,18 @@ export async function requireAdmin(request) {
     return Response.json({ error: 'Temporarily unable to reach the server. Please try again.' }, { status: 503 })
   }
 
-  const result = { user, institutionId: adminRecord.institution_id, role: adminRecord.role }
+  const result = {
+    actorId: user.id,
+    user,
+    institutionId: adminRecord.institution_id,
+    role: adminRecord.role,
+    channel: 'dashboard',
+  }
   startSweeper()
   cache.set(token, { result, expiresAt: Date.now() + CACHE_TTL_MS })
   return result
 }
+
+// Kept so routes not yet moved onto the service layer keep working
+// unchanged. New code should call resolveActor.
+export const requireAdmin = resolveActor
