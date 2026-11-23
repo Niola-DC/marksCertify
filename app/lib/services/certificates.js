@@ -27,6 +27,7 @@ import {
   recordIssued,
 } from './planUsage'
 import { badRequest, forbidden, notFound, serverError } from './errors'
+import { assertApproved, issuerOf } from './access'
 
 export const MAX_BATCH_ROWS = 50
 
@@ -56,6 +57,7 @@ function pickIssueFields(input) {
 // Validates, checks plan allowance, renders + stores + saves the cert,
 // then counts it against the month.
 export async function issueCertificate(actor, input = {}) {
+  assertApproved(actor)
   const { institutionId } = actor
 
   const missing = missingIssueFields(input)
@@ -73,6 +75,7 @@ export async function issueCertificate(actor, input = {}) {
       institutionId,
       ...pickIssueFields(input),
       cohortId: input.cohortId, // optional — link cert to a cohort
+      issuedBy: issuerOf(actor),
     })
   )
 
@@ -85,6 +88,7 @@ export async function issueCertificate(actor, input = {}) {
 // plan limit, render error) are reported in `results` rather than
 // failing the whole call.
 export async function issueCertificateBatch(actor, rows) {
+  assertApproved(actor)
   const { institutionId } = actor
 
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -125,6 +129,7 @@ export async function issueCertificateBatch(actor, rows) {
           institution,
           institutionId,
           ...pickIssueFields(row),
+          issuedBy: issuerOf(actor),
         })
         results.push({ index: i, success: true, certificate })
         successCount++
@@ -279,6 +284,7 @@ export async function listCertificates(actor, params) {
 
 // ── Revoke ────────────────────────────────────────────────────
 export async function revokeCertificate(actor, { certId, reason } = {}) {
+  assertApproved(actor)
   const { institutionId } = actor
   if (!certId) throw badRequest('certId is required.')
   const normalizedId = String(certId).toUpperCase()
@@ -307,6 +313,7 @@ export async function revokeCertificate(actor, { certId, reason } = {}) {
 
 // ── Deliver (email + WhatsApp) ────────────────────────────────
 export async function sendCertificate(actor, { certId } = {}) {
+  assertApproved(actor)
   if (!certId) throw badRequest('certId is required.')
   const results = await distributeCertificate({ certId, institutionId: actor.institutionId })
   return { success: true, results }

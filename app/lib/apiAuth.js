@@ -1,4 +1,5 @@
 import { supabaseAdmin } from './supabaseAdmin'
+import { SCHOOL_KEY_PREFIX, resolveSchoolActor } from './partnerAuth'
 
 // requireAdmin() runs on every admin API call, and each check is normally
 // two sequential network round-trips (verify token with Supabase Auth,
@@ -30,20 +31,31 @@ function startSweeper() {
 //   { actorId, user, institutionId, role, channel }
 //
 // Services take this actor as their first argument instead of a raw
-// request, so the same service can later be driven by other channels
-// (a partner API key or an OAuth token for the MCP connector) once
-// they're added here. Today the only channel is 'dashboard' (a
-// Supabase Auth session).
+// request, so the same service serves every channel:
+//
+//   'dashboard'      a Supabase Auth session (school admin in our UI)
+//   '<partner>-api'  a school credential (mcsk_…) from a partner's
+//                    servers, e.g. 'abstopiq-api'; the MCP endpoint
+//                    passes channelSuffix 'mcp' → 'abstopiq-mcp'
+//
+// School credentials are only accepted when the route opts in with
+// { school: true } — the /api/v1 partner routes. Dashboard routes keep
+// their dashboard-only response shapes.
 //
 // Returns a Response on any auth failure — callers should check
 // `if (result instanceof Response) return result` before using it.
-export async function resolveActor(request) {
+export async function resolveActor(request, { school = false, channelSuffix } = {}) {
   const authHeader = request.headers.get('Authorization')
   if (!authHeader?.startsWith('Bearer ')) {
     return Response.json({ error: 'Unauthorised' }, { status: 401 })
   }
 
   const token = authHeader.replace('Bearer ', '')
+
+  if (token.startsWith(SCHOOL_KEY_PREFIX)) {
+    if (!school) return Response.json({ error: 'School credentials are only accepted on /api/v1 routes.' }, { status: 401 })
+    return resolveSchoolActor(request, token, { channelSuffix })
+  }
 
   const cached = cache.get(token)
   if (cached && Date.now() < cached.expiresAt) {

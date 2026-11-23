@@ -21,6 +21,7 @@ import {
   DEFAULT_TEMPLATE_CONFIG,
   HEX_COLOR_RE,
   sanitizeCustomDesignFields,
+  isMissingColumnError,
 } from './templateOptions'
 
 // The certificate template is plain HTML rendered by Puppeteer — any
@@ -285,6 +286,7 @@ export async function generateCertificateForEarner({
   signatoryName,
   signatoryTitle,
   cohortId,
+  issuedBy, // { userId, memberId } — who issued it (services/access.js issuerOf)
 }) {
   // ── Find or create the earner ─────────────────────────────
   let earnerId
@@ -326,7 +328,11 @@ export async function generateCertificateForEarner({
   }
 
   // ── Cert ID ─────────────────────────────────────────────────
-  const { data: certIdResult, error: certIdError } = await supabaseAdmin.rpc('generate_cert_id')
+  // Partner schools get their own prefix (KC-2026-00042); everyone else
+  // keeps MC-YYYY-NG-#####. cert_prefix only exists after migration 0008.
+  const { data: certIdResult, error: certIdError } = institution.cert_prefix
+    ? await supabaseAdmin.rpc('generate_school_cert_id', { p_prefix: institution.cert_prefix })
+    : await supabaseAdmin.rpc('generate_cert_id')
   if (certIdError) throw new Error(`Failed to generate cert ID: ${certIdError.message}`)
   const certId = certIdResult
 
@@ -392,23 +398,38 @@ export async function generateCertificateForEarner({
   const { data: { publicUrl: pdfUrl } } = supabaseAdmin.storage.from('certificates').getPublicUrl(storagePath)
 
   // ── Save the certificate record ─────────────────────────────
-  const { data: certRecord, error: certError } = await supabaseAdmin
+  const certRow = {
+    cert_id: certId,
+    institution_id: institutionId,
+    earner_id: earnerId,
+    course_title: courseTitle.trim(),
+    issue_date: issueDate || new Date().toISOString().split('T')[0],
+    expiry_date: expiryDate || null,
+    signatory_name: signatoryName.trim(),
+    signatory_title: signatoryTitle.trim(),
+    pdf_url: pdfUrl,
+    verify_url: verifyUrl,
+    status: 'active',
+  }
+  const issuerColumns = {
+    issued_by_user_id: issuedBy?.userId || null,
+    issued_by_member_id: issuedBy?.memberId || null,
+  }
+
+  let { data: certRecord, error: certError } = await supabaseAdmin
     .from('certificates')
-    .insert({
-      cert_id: certId,
-      institution_id: institutionId,
-      earner_id: earnerId,
-      course_title: courseTitle.trim(),
-      issue_date: issueDate || new Date().toISOString().split('T')[0],
-      expiry_date: expiryDate || null,
-      signatory_name: signatoryName.trim(),
-      signatory_title: signatoryTitle.trim(),
-      pdf_url: pdfUrl,
-      verify_url: verifyUrl,
-      status: 'active',
-    })
+    .insert({ ...certRow, ...issuerColumns })
     .select()
     .single()
+
+  // Migration 0008 (issued_by_*) not applied yet: save without them.
+  if (isMissingColumnError(certError)) {
+    ;({ data: certRecord, error: certError } = await supabaseAdmin
+      .from('certificates')
+      .insert(certRow)
+      .select()
+      .single())
+  }
 
   if (certError) throw new Error(`Failed to save certificate: ${certError.message}`)
 

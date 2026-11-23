@@ -15,6 +15,7 @@
 
 import { supabaseAdmin } from '../supabaseAdmin'
 import { ServiceError } from './errors'
+import { isMissingColumnError } from '../templateOptions'
 
 export const PLAN_LIMITS = {
   starter: 50,
@@ -32,20 +33,41 @@ export function planLimitFor(planTier) {
 export const GENERATION_INSTITUTION_COLUMNS =
   'name, logo_url, signature_url, plan_tier, certs_issued_this_month, billing_cycle_start, template_config, custom_design_url, custom_design_fields, custom_design_enabled'
 
+// Added by migration 0008. Read when present; until it is applied every
+// institution behaves as a direct (non-partner, active, MC-) school.
+const PARTNER_COLUMNS = 'partner_id, status, cert_prefix'
+
 export async function loadInstitutionForGeneration(institutionId) {
-  const { data: institution, error } = await supabaseAdmin
+  let result = await supabaseAdmin
     .from('institutions')
-    .select(GENERATION_INSTITUTION_COLUMNS)
+    .select(`${GENERATION_INSTITUTION_COLUMNS}, ${PARTNER_COLUMNS}`)
     .eq('id', institutionId)
     .single()
 
+  if (isMissingColumnError(result.error)) {
+    result = await supabaseAdmin
+      .from('institutions')
+      .select(GENERATION_INSTITUTION_COLUMNS)
+      .eq('id', institutionId)
+      .single()
+  }
+
+  const { data: institution, error } = result
   if (error || !institution) throw new ServiceError(404, 'Institution not found.')
+  if (institution.status === 'suspended') {
+    throw new ServiceError(402, 'This school is suspended. Contact your platform to restore access.', { code: 'SCHOOL_SUSPENDED' })
+  }
   return institution
 }
 
 // Resets the monthly counter if the billing cycle has rolled over and
-// returns where the institution stands this month.
+// returns where the institution stands this month. Partner schools have
+// no cap: their platform is billed for usage instead.
 export async function getAllowance(institution, institutionId) {
+  if (institution.partner_id) {
+    return { planTier: 'partner', limit: Infinity, used: institution.certs_issued_this_month, remaining: Infinity }
+  }
+
   const cycleStart = new Date(institution.billing_cycle_start)
   const today = new Date()
   const monthsElapsed = (today.getFullYear() - cycleStart.getFullYear()) * 12

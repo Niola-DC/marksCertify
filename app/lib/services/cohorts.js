@@ -14,6 +14,7 @@ import { distributeCertificate } from '../distributeCertificate'
 import { withBrowser } from './browser'
 import { loadInstitutionForGeneration, assertCanIssueOne, recordIssued } from './planUsage'
 import { ServiceError, badRequest, notFound, serverError } from './errors'
+import { assertApproved, issuerOf } from './access'
 
 const COHORT_COLUMNS =
   'id, name, program, start_date, end_date, completion_criteria, signatory_name, signatory_title, created_at'
@@ -94,6 +95,7 @@ export async function listCohorts(actor) {
 
 // ── Create ────────────────────────────────────────────────────
 export async function createCohort(actor, input = {}) {
+  assertApproved(actor)
   const { institutionId } = actor
   const { name, program, startDate, endDate, completionCriteria, signatoryName, signatoryTitle } = input
 
@@ -213,6 +215,7 @@ const REQUIRED_TEXT_KEYS = new Set(['name', 'program', 'signatoryName', 'signato
 // affects certs issued AFTER the edit — already-issued certificates keep
 // the title they were generated with.
 export async function updateCohort(actor, cohortId, patch = {}) {
+  assertApproved(actor)
   const { institutionId } = actor
   await assertCohortOwned(institutionId, cohortId)
 
@@ -252,6 +255,7 @@ export async function updateCohort(actor, cohortId, patch = {}) {
 // issued through the cohort are NOT touched — they're standalone records
 // with their own verify URLs and stay valid and verifiable afterwards.
 export async function deleteCohort(actor, cohortId) {
+  assertApproved(actor)
   const { institutionId } = actor
   await assertCohortOwned(institutionId, cohortId)
 
@@ -274,6 +278,7 @@ export const MAX_MEMBERS_PER_REQUEST = 500
 // certificateGenerator.js) then enrolls them in the cohort — re-adding
 // an existing member is a no-op rather than resetting their progress.
 export async function addCohortMembers(actor, cohortId, rows) {
+  assertApproved(actor)
   const { institutionId } = actor
   await assertCohortOwned(institutionId, cohortId)
 
@@ -436,6 +441,7 @@ async function waitForClaim(memberId) {
 }
 
 export async function setCohortMemberStatus(actor, { cohortId, memberId, status }) {
+  assertApproved(actor)
   const { institutionId } = actor
 
   if (!MEMBER_STATUSES.has(status)) {
@@ -497,6 +503,7 @@ export async function setCohortMemberStatus(actor, { cohortId, memberId, status 
           signatoryName: member.cohorts.signatory_name,
           signatoryTitle: member.cohorts.signatory_title,
           cohortId,
+          issuedBy: issuerOf(actor),
         })
       )
     } catch (err) {
