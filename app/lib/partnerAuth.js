@@ -24,6 +24,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { supabaseAdmin } from './supabaseAdmin'
+import { enqueueEvent } from './webhooks'
 
 export const PARTNER_SECRET_PREFIX = 'mcpk_'
 export const SCHOOL_KEY_PREFIX = 'mcsk_'
@@ -150,7 +151,12 @@ async function findOrCreateMember(institutionId, userRef, { name, email }) {
     .insert({ institution_id: institutionId, partner_user_ref: userRef, name, email, role: 'teacher', status: 'pending' })
     .select(MEMBER_COLUMNS)
     .single()
-  if (!inserted.error) return inserted.data
+  if (!inserted.error) {
+    await enqueueEvent(institutionId, 'member.requested', {
+      member: { userId: userRef, name, email, role: 'teacher', status: 'pending' },
+    })
+    return inserted.data
+  }
 
   // Two first calls from the same user raced; the other one won.
   if (inserted.error.code === '23505') {

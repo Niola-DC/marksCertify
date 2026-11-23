@@ -10,12 +10,13 @@
 // ============================================================
 
 import { resolveActor } from '../../../lib/apiAuth'
-import { errorResponse, readJson } from '../../../lib/http'
+import { errorResponse, readJson, scheduleWebhookDispatch } from '../../../lib/http'
 import { addMember, listMembers } from '../../../lib/services/members'
 
 export async function GET(request) {
   const actor = await resolveActor(request, { school: true })
   if (actor instanceof Response) return actor
+  scheduleWebhookDispatch()
   const status = new URL(request.url).searchParams.get('status') || undefined
 
   try {
@@ -28,6 +29,7 @@ export async function GET(request) {
 export async function POST(request) {
   const actor = await resolveActor(request, { school: true })
   if (actor instanceof Response) return actor
+  scheduleWebhookDispatch()
 
   try {
     const result = await addMember(actor, await readJson(request))

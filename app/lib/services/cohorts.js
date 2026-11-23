@@ -15,6 +15,8 @@ import { withBrowser } from './browser'
 import { loadInstitutionForGeneration, assertCanIssueOne, recordIssued } from './planUsage'
 import { ServiceError, badRequest, notFound, serverError } from './errors'
 import { assertApproved, issuerOf } from './access'
+import { enqueueEvent } from '../webhooks'
+import { enqueueDeliveryEvents } from './certificates'
 
 const COHORT_COLUMNS =
   'id, name, program, start_date, end_date, completion_criteria, signatory_name, signatory_title, created_at'
@@ -521,13 +523,17 @@ export async function setCohortMemberStatus(actor, { cohortId, memberId, status 
   // (status -> completed, cert_id, completed_at) as a side effect —
   // cert_id now being set is itself what keeps the claim from ever being
   // re-taken, so there's nothing left to release here.
+  const actedBy = actor.partnerUserRef || null
+  await enqueueEvent(institutionId, 'certificate.issued', { certificate, actedBy, cohortId })
+
   let distribution = null
   try {
-    distribution = await distributeCertificate({ certId: certificate.certId, institutionId })
+    distribution = await distributeCertificate({ certId: certificate.certId, institutionId, sentBy: issuerOf(actor) })
   } catch (err) {
     console.error('[cohort-complete] Distribution failed:', err)
     distribution = { email: 'failed', whatsapp: 'failed', error: err.message }
   }
+  await enqueueDeliveryEvents(institutionId, certificate.certId, distribution, actedBy)
 
   return {
     member: await fetchMember(memberId),

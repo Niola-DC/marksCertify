@@ -3,7 +3,16 @@
 // File: /app/lib/http.js
 // ============================================================
 
+import { after } from 'next/server'
 import { ServiceError } from './services/errors'
+import { dispatchDueWebhooks } from './webhooks'
+
+// Sends any queued partner webhooks once this response has gone out,
+// so AbSTopiq hears about an event within seconds rather than at the
+// next cron run. Call from /api/v1 routes that can create events.
+export function scheduleWebhookDispatch() {
+  after(() => dispatchDueWebhooks().catch((err) => console.error('[webhooks] dispatch failed:', err)))
+}
 
 // Turns anything a service threw into a JSON Response. ServiceErrors
 // carry their own status and body; anything else is unexpected and

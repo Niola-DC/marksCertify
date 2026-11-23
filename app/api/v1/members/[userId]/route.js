@@ -10,12 +10,13 @@
 // ============================================================
 
 import { resolveActor } from '../../../../lib/apiAuth'
-import { errorResponse, readJson } from '../../../../lib/http'
+import { errorResponse, readJson, scheduleWebhookDispatch } from '../../../../lib/http'
 import { removeMember, updateMember } from '../../../../lib/services/members'
 
 export async function PATCH(request, { params }) {
   const actor = await resolveActor(request, { school: true })
   if (actor instanceof Response) return actor
+  scheduleWebhookDispatch()
   const { userId } = await params
 
   try {
@@ -28,6 +29,7 @@ export async function PATCH(request, { params }) {
 export async function DELETE(request, { params }) {
   const actor = await resolveActor(request, { school: true })
   if (actor instanceof Response) return actor
+  scheduleWebhookDispatch()
   const { userId } = await params
 
   try {

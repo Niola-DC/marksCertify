@@ -287,6 +287,7 @@ export async function generateCertificateForEarner({
   signatoryTitle,
   cohortId,
   issuedBy, // { userId, memberId } — who issued it (services/access.js issuerOf)
+  idempotencyKey, // optional — a retry with the same key must not issue twice
 }) {
   // ── Find or create the earner ─────────────────────────────
   let earnerId
@@ -410,6 +411,7 @@ export async function generateCertificateForEarner({
     pdf_url: pdfUrl,
     verify_url: verifyUrl,
     status: 'active',
+    ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
   }
   const issuerColumns = {
     issued_by_user_id: issuedBy?.userId || null,
@@ -431,6 +433,15 @@ export async function generateCertificateForEarner({
       .single())
   }
 
+  // A concurrent request with the same Idempotency-Key saved first: drop
+  // our duplicate PDF and let the caller return the saved certificate.
+  if (idempotencyKey && certError?.code === '23505' && /idempotency/.test(certError.message)) {
+    await supabaseAdmin.storage.from('certificates').remove([storagePath])
+    const replay = new Error('Certificate already issued for this Idempotency-Key.')
+    replay.code = 'IDEMPOTENT_REPLAY'
+    throw replay
+  }
+
   if (certError) throw new Error(`Failed to save certificate: ${certError.message}`)
 
   if (cohortId) {
@@ -448,6 +459,7 @@ export async function generateCertificateForEarner({
     earnerName: earnerName.trim(),
     courseTitle: courseTitle.trim(),
     issueDate: certRecord.issue_date,
+    expiryDate: certRecord.expiry_date,
     status: 'active',
   }
 }

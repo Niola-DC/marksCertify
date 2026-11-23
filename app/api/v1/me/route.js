@@ -9,12 +9,13 @@
 // ============================================================
 
 import { resolveActor } from '../../../lib/apiAuth'
-import { errorResponse } from '../../../lib/http'
+import { errorResponse, scheduleWebhookDispatch } from '../../../lib/http'
 import { getMe } from '../../../lib/services/members'
 
 export async function GET(request) {
   const actor = await resolveActor(request, { school: true })
   if (actor instanceof Response) return actor
+  scheduleWebhookDispatch()
 
   try {
     return Response.json(await getMe(actor))

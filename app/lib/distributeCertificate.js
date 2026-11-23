@@ -39,7 +39,7 @@ function resend() {
 // row. Throws on lookup/ownership/state failures — callers decide how to
 // surface that (HTTP status mapping, or just logging for a background
 // auto-distribute triggered by cohort completion).
-export async function distributeCertificate({ certId, institutionId }) {
+export async function distributeCertificate({ certId, institutionId, sentBy }) {
   const { data: cert, error: certError } = await supabaseAdmin
     .from('certificates')
     .select(`
@@ -153,6 +153,18 @@ export async function distributeCertificate({ certId, institutionId }) {
             .update({ whatsapp_sent: true, whatsapp_sent_at: new Date().toISOString(), whatsapp_error: null })
             .eq('id', cert.id)
           results.whatsapp = 'sent'
+
+          // Each WhatsApp message is billable (Meta charges per message).
+          // Email is free, so it isn't recorded. Migration 0009 adds the
+          // table; before that, the insert just fails and is logged.
+          const { error: usageError } = await supabaseAdmin.from('usage_ledger').insert({
+            institution_id: cert.institution_id,
+            kind: 'whatsapp',
+            certificate_id: cert.id,
+            member_id: sentBy?.memberId || null,
+            user_id: sentBy?.userId || null,
+          })
+          if (usageError) console.error('[distribute] WhatsApp usage not recorded:', usageError.message)
         } else {
           const errData = await twilioResponse.json()
           console.error('[distribute] WhatsApp failed:', errData)

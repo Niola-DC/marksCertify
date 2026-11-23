@@ -28,6 +28,7 @@ import {
 } from './planUsage'
 import { badRequest, forbidden, notFound, serverError } from './errors'
 import { assertApproved, issuerOf } from './access'
+import { enqueueEvent } from '../webhooks'
 
 export const MAX_BATCH_ROWS = 50
 
@@ -53,12 +54,54 @@ function pickIssueFields(input) {
   }
 }
 
+// Same shape generateCertificateForEarner returns, for a saved row.
+function toIssuedShape(row) {
+  return {
+    certId: row.cert_id,
+    pdfUrl: row.pdf_url,
+    verifyUrl: row.verify_url,
+    earnerName: row.earners?.full_name,
+    courseTitle: row.course_title,
+    issueDate: row.issue_date,
+    expiryDate: row.expiry_date,
+    status: row.status,
+  }
+}
+
+const IDEMPOTENCY_KEY_RE = /^[\w.:-]{8,200}$/
+
+async function findByIdempotencyKey(institutionId, key) {
+  const { data } = await supabaseAdmin
+    .from('certificates')
+    .select('cert_id, pdf_url, verify_url, course_title, issue_date, expiry_date, status, earners ( full_name )')
+    .eq('institution_id', institutionId)
+    .eq('idempotency_key', key)
+    .maybeSingle()
+  return data ? toIssuedShape(data) : null
+}
+
+// Webhook body for a certificate; `by` is the partner user who acted.
+function certificateEvent(certificate, actor, extra = {}) {
+  return { certificate, actedBy: actor.partnerUserRef || null, ...extra }
+}
+
 // ── Issue one certificate ─────────────────────────────────────
 // Validates, checks plan allowance, renders + stores + saves the cert,
-// then counts it against the month.
+// then counts it against the month. With `idempotencyKey`, a repeat of
+// the same request returns the first certificate with replayed: true
+// and is not issued or billed again.
 export async function issueCertificate(actor, input = {}) {
   assertApproved(actor)
   const { institutionId } = actor
+
+  const idempotencyKey = input.idempotencyKey ?? null
+  if (idempotencyKey !== null && !IDEMPOTENCY_KEY_RE.test(String(idempotencyKey))) {
+    throw badRequest('Idempotency-Key must be 8–200 characters of letters, digits, _ . : or -.')
+  }
+  if (idempotencyKey) {
+    const existing = await findByIdempotencyKey(institutionId, idempotencyKey)
+    if (existing) return { ...existing, replayed: true }
+  }
 
   const missing = missingIssueFields(input)
   if (missing.length > 0) {
@@ -68,19 +111,54 @@ export async function issueCertificate(actor, input = {}) {
   const institution = await loadInstitutionForGeneration(institutionId)
   const allowance = await assertCanIssueOne(institution, institutionId)
 
-  const certificate = await withBrowser((browser) =>
-    generateCertificateForEarner({
-      browser,
-      institution,
-      institutionId,
-      ...pickIssueFields(input),
-      cohortId: input.cohortId, // optional — link cert to a cohort
-      issuedBy: issuerOf(actor),
-    })
-  )
+  let certificate
+  try {
+    certificate = await withBrowser((browser) =>
+      generateCertificateForEarner({
+        browser,
+        institution,
+        institutionId,
+        ...pickIssueFields(input),
+        cohortId: input.cohortId, // optional — link cert to a cohort
+        issuedBy: issuerOf(actor),
+        idempotencyKey,
+      })
+    )
+  } catch (err) {
+    if (err.code === 'IDEMPOTENT_REPLAY') {
+      const existing = await findByIdempotencyKey(institutionId, idempotencyKey)
+      if (existing) return { ...existing, replayed: true }
+    }
+    throw err
+  }
 
   await recordIssued(institutionId, allowance, 1)
+  await enqueueEvent(institutionId, 'certificate.issued', certificateEvent(certificate, actor))
   return certificate
+}
+
+// ── Read one ──────────────────────────────────────────────────
+// Another school's certificate is reported as not found, not forbidden,
+// so IDs from other schools can't be probed.
+export async function getCertificate(actor, certId) {
+  assertApproved(actor)
+  if (!certId) throw badRequest('certId is required.')
+  const { data, error } = await supabaseAdmin
+    .from('certificates')
+    .select(`${LIST_SELECT}, revocation_reason, email_error, whatsapp_error`)
+    .eq('institution_id', actor.institutionId)
+    .eq('cert_id', String(certId).toUpperCase())
+    .maybeSingle()
+  if (error) throw serverError('Failed to load certificate.', { detail: error.message })
+  if (!data) throw notFound('Certificate not found.')
+  return {
+    certificate: {
+      ...toListItem(data),
+      revocationReason: data.revocation_reason,
+      emailError: data.email_error,
+      whatsappError: data.whatsapp_error,
+    },
+  }
 }
 
 // ── Issue a batch (one chunk of a CSV upload) ─────────────────
@@ -133,6 +211,7 @@ export async function issueCertificateBatch(actor, rows) {
         })
         results.push({ index: i, success: true, certificate })
         successCount++
+        await enqueueEvent(institutionId, 'certificate.issued', certificateEvent(certificate, actor))
       } catch (err) {
         results.push({ index: i, success: false, error: err.message })
       }
@@ -220,6 +299,7 @@ function toListItem(c) {
 // Search by earner name/email, course title or Cert ID, with
 // status/date filters and pagination.
 export async function listCertificates(actor, params) {
+  assertApproved(actor)
   const { institutionId } = actor
   const { q, page, pageSize, filters } = normalizeListParams(params)
 
@@ -308,6 +388,10 @@ export async function revokeCertificate(actor, { certId, reason } = {}) {
     throw serverError('Failed to revoke certificate.', { detail: updateError.message })
   }
 
+  await enqueueEvent(institutionId, 'certificate.revoked', {
+    certificate: { certId: normalizedId, status: 'revoked', revocationReason: reason?.trim() || null },
+    actedBy: actor.partnerUserRef || null,
+  })
   return { success: true, certId: normalizedId, status: 'revoked' }
 }
 
@@ -315,8 +399,24 @@ export async function revokeCertificate(actor, { certId, reason } = {}) {
 export async function sendCertificate(actor, { certId } = {}) {
   assertApproved(actor)
   if (!certId) throw badRequest('certId is required.')
-  const results = await distributeCertificate({ certId, institutionId: actor.institutionId })
+  const results = await distributeCertificate({ certId, institutionId: actor.institutionId, sentBy: issuerOf(actor) })
+  await enqueueDeliveryEvents(actor.institutionId, String(certId).toUpperCase(), results, actor.partnerUserRef)
   return { success: true, results }
+}
+
+// One event per channel that was attempted; skipped channels say
+// nothing. Shared with cohort completion.
+export async function enqueueDeliveryEvents(institutionId, certId, results, actedBy = null) {
+  for (const channel of ['email', 'whatsapp']) {
+    const outcome = results?.[channel]
+    if (outcome !== 'sent' && outcome !== 'failed') continue
+    await enqueueEvent(institutionId, outcome === 'sent' ? 'certificate.delivered' : 'certificate.delivery_failed', {
+      certificate: { certId },
+      channel,
+      error: outcome === 'failed' ? results[`${channel}Error`] || null : null,
+      actedBy,
+    })
+  }
 }
 
 // ── Public verification ───────────────────────────────────────
