@@ -13,6 +13,7 @@
 
 import { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
+import Link from 'next/link'
 import BadgeActions from '../../components/BadgeActions'
 
 export default function VerifyPage() {
@@ -165,11 +166,21 @@ export default function VerifyPage() {
         )}
 
         {/* ── Footer ───────────────────────────────────── */}
+        {/* White-label schools: only the school's name, no MarksCertify
+            brand or sign-up link. */}
         <div style={styles.footer}>
-          <p style={styles.footerText}>
-            Verified by <strong style={styles.footerBrand}>MarksCertify</strong>
-          </p>
-          <a href="/" style={styles.footerCta}>Issue your own certificates →</a>
+          {data?.whiteLabel ? (
+            <p style={styles.footerText}>
+              Verified by <strong style={styles.footerBrand}>{data.institutionName}</strong>
+            </p>
+          ) : (
+            <>
+              <p style={styles.footerText}>
+                Verified by <strong style={styles.footerBrand}>MarksCertify</strong>
+              </p>
+              <Link href="/" style={styles.footerCta}>Issue your own certificates →</Link>
+            </>
+          )}
         </div>
 
       </div>

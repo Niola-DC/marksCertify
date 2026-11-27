@@ -15,6 +15,7 @@ import QRCode from 'qrcode'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
 import { supabaseAdmin } from './supabaseAdmin'
+import { isWhiteLabel } from './branding'
 import {
   BASE_STYLES,
   FONT_OPTIONS,
@@ -149,6 +150,13 @@ async function buildBuiltInTemplateHtml({
     '{{FONT_HEADING}}': fontOption.cssFamily,
     '{{FONT_FACE_BLOCK}}': buildFontFaceBlock(fontOption, fontBase64),
   }
+
+  // Resolved first, with a regex scoped to its own block, so the
+  // first-{{/if}} replacements below can never consume its closing tag.
+  htmlTemplate = htmlTemplate.replace(
+    /{{#if WATERMARK}}([\s\S]*?){{\/if}}/g,
+    isWhiteLabel(institution) ? '' : '$1'
+  )
 
   if (!displayExpiryDate) {
     htmlTemplate = htmlTemplate.replace(/{{#if EXPIRY_DATE}}.*?{{\/if}}/gs, '')

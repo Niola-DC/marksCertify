@@ -29,6 +29,7 @@ import {
 import { badRequest, forbidden, notFound, serverError } from './errors'
 import { assertApproved, issuerOf } from './access'
 import { enqueueEvent } from '../webhooks'
+import { isWhiteLabel } from '../branding'
 
 export const MAX_BATCH_ROWS = 50
 
@@ -444,7 +445,9 @@ export async function verifyCertificate(certId) {
         ),
         institutions (
           name,
-          logo_url
+          logo_url,
+          partner_id,
+          addons
         )
       `)
       .eq('cert_id', String(certId).toUpperCase())  // cert IDs are always uppercase
@@ -476,6 +479,8 @@ export async function verifyCertificate(certId) {
     institutionName: cert.institutions.name,
     institutionLogo: cert.institutions.logo_url,
     issueDate: cert.issue_date,
+    // The verify page shows only the school's brand when true.
+    whiteLabel: isWhiteLabel(cert.institutions),
   }
 
   if (cert.expiry_date && new Date(cert.expiry_date) < new Date()) {

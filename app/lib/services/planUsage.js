@@ -35,7 +35,7 @@ export const GENERATION_INSTITUTION_COLUMNS =
 
 // Added by migration 0008. Read when present; until it is applied every
 // institution behaves as a direct (non-partner, active, MC-) school.
-const PARTNER_COLUMNS = 'partner_id, status, cert_prefix'
+const PARTNER_COLUMNS = 'partner_id, status, cert_prefix, addons'
 
 export async function loadInstitutionForGeneration(institutionId) {
   let result = await supabaseAdmin
