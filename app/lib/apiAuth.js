@@ -1,5 +1,6 @@
 import { supabaseAdmin } from './supabaseAdmin'
 import { SCHOOL_KEY_PREFIX, resolveSchoolActor } from './partnerAuth'
+import { EDITOR_TOKEN_PREFIX, resolveEditorActor } from './editorLinks'
 
 // requireAdmin() runs on every admin API call, and each check is normally
 // two sequential network round-trips (verify token with Supabase Auth,
@@ -44,7 +45,7 @@ function startSweeper() {
 //
 // Returns a Response on any auth failure — callers should check
 // `if (result instanceof Response) return result` before using it.
-export async function resolveActor(request, { school = false, channelSuffix } = {}) {
+export async function resolveActor(request, { school = false, editor = false, channelSuffix } = {}) {
   const authHeader = request.headers.get('Authorization')
   if (!authHeader?.startsWith('Bearer ')) {
     return Response.json({ error: 'Unauthorised' }, { status: 401 })
@@ -55,6 +56,13 @@ export async function resolveActor(request, { school = false, channelSuffix } = 
   if (token.startsWith(SCHOOL_KEY_PREFIX)) {
     if (!school) return Response.json({ error: 'School credentials are only accepted on /api/v1 routes.' }, { status: 401 })
     return resolveSchoolActor(request, token, { channelSuffix })
+  }
+
+  // Design-editor session from a signed link (lib/editorLinks.js); only
+  // the design routes opt in.
+  if (token.startsWith(EDITOR_TOKEN_PREFIX)) {
+    if (!editor) return Response.json({ error: 'Editor sessions are only accepted by the design editor.' }, { status: 401 })
+    return resolveEditorActor(token)
   }
 
   const cached = cache.get(token)
