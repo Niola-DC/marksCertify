@@ -506,6 +506,8 @@ export async function setCohortMemberStatus(actor, { cohortId, memberId, status 
           signatoryTitle: member.cohorts.signatory_title,
           cohortId,
           issuedBy: issuerOf(actor),
+          existingEarnerId: member.earner_id,
+          cohortMemberId: memberId,
         })
       )
     } catch (err) {

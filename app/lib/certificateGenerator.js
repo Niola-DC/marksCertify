@@ -296,11 +296,16 @@ export async function generateCertificateForEarner({
   cohortId,
   issuedBy, // { userId, memberId } — who issued it (services/access.js issuerOf)
   idempotencyKey, // optional — a retry with the same key must not issue twice
+  existingEarnerId, // optional — the earner is already known (cohort completion)
+  cohortMemberId, // optional — the cohort_members row this certificate completes
 }) {
   // ── Find or create the earner ─────────────────────────────
-  let earnerId
+  // Cohort completion passes the member's own earner: matching by email
+  // would create a second earner for a student with no email, and the
+  // cohort member would never be linked to the certificate.
+  let earnerId = existingEarnerId || null
 
-  if (earnerEmail) {
+  if (!earnerId && earnerEmail) {
     const { data: existingEarner } = await supabaseAdmin
       .from('earners')
       .select('id')
@@ -453,11 +458,14 @@ export async function generateCertificateForEarner({
   if (certError) throw new Error(`Failed to save certificate: ${certError.message}`)
 
   if (cohortId) {
-    await supabaseAdmin
+    // By member row when known, else by earner (issue with a cohortId).
+    let link = supabaseAdmin
       .from('cohort_members')
       .update({ status: 'completed', cert_id: certRecord.id, completed_at: new Date().toISOString() })
       .eq('cohort_id', cohortId)
-      .eq('earner_id', earnerId)
+    link = cohortMemberId ? link.eq('id', cohortMemberId) : link.eq('earner_id', earnerId)
+    const { error: linkError } = await link
+    if (linkError) console.error('[generate] Cohort member not linked to certificate:', linkError.message)
   }
 
   return {
