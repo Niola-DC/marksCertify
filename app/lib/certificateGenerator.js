@@ -15,12 +15,14 @@ import QRCode from 'qrcode'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
 import { supabaseAdmin } from './supabaseAdmin'
+import { isWhiteLabel } from './branding'
 import {
   BASE_STYLES,
   FONT_OPTIONS,
   DEFAULT_TEMPLATE_CONFIG,
   HEX_COLOR_RE,
   sanitizeCustomDesignFields,
+  isMissingColumnError,
 } from './templateOptions'
 
 // The certificate template is plain HTML rendered by Puppeteer — any
@@ -148,6 +150,13 @@ async function buildBuiltInTemplateHtml({
     '{{FONT_HEADING}}': fontOption.cssFamily,
     '{{FONT_FACE_BLOCK}}': buildFontFaceBlock(fontOption, fontBase64),
   }
+
+  // Resolved first, with a regex scoped to its own block, so the
+  // first-{{/if}} replacements below can never consume its closing tag.
+  htmlTemplate = htmlTemplate.replace(
+    /{{#if WATERMARK}}([\s\S]*?){{\/if}}/g,
+    isWhiteLabel(institution) ? '' : '$1'
+  )
 
   if (!displayExpiryDate) {
     htmlTemplate = htmlTemplate.replace(/{{#if EXPIRY_DATE}}.*?{{\/if}}/gs, '')
@@ -285,11 +294,18 @@ export async function generateCertificateForEarner({
   signatoryName,
   signatoryTitle,
   cohortId,
+  issuedBy, // { userId, memberId } — who issued it (services/access.js issuerOf)
+  idempotencyKey, // optional — a retry with the same key must not issue twice
+  existingEarnerId, // optional — the earner is already known (cohort completion)
+  cohortMemberId, // optional — the cohort_members row this certificate completes
 }) {
   // ── Find or create the earner ─────────────────────────────
-  let earnerId
+  // Cohort completion passes the member's own earner: matching by email
+  // would create a second earner for a student with no email, and the
+  // cohort member would never be linked to the certificate.
+  let earnerId = existingEarnerId || null
 
-  if (earnerEmail) {
+  if (!earnerId && earnerEmail) {
     const { data: existingEarner } = await supabaseAdmin
       .from('earners')
       .select('id')
@@ -326,7 +342,11 @@ export async function generateCertificateForEarner({
   }
 
   // ── Cert ID ─────────────────────────────────────────────────
-  const { data: certIdResult, error: certIdError } = await supabaseAdmin.rpc('generate_cert_id')
+  // Partner schools get their own prefix (KC-2026-00042); everyone else
+  // keeps MC-YYYY-NG-#####. cert_prefix only exists after migration 0008.
+  const { data: certIdResult, error: certIdError } = institution.cert_prefix
+    ? await supabaseAdmin.rpc('generate_school_cert_id', { p_prefix: institution.cert_prefix })
+    : await supabaseAdmin.rpc('generate_cert_id')
   if (certIdError) throw new Error(`Failed to generate cert ID: ${certIdError.message}`)
   const certId = certIdResult
 
@@ -392,32 +412,60 @@ export async function generateCertificateForEarner({
   const { data: { publicUrl: pdfUrl } } = supabaseAdmin.storage.from('certificates').getPublicUrl(storagePath)
 
   // ── Save the certificate record ─────────────────────────────
-  const { data: certRecord, error: certError } = await supabaseAdmin
+  const certRow = {
+    cert_id: certId,
+    institution_id: institutionId,
+    earner_id: earnerId,
+    course_title: courseTitle.trim(),
+    issue_date: issueDate || new Date().toISOString().split('T')[0],
+    expiry_date: expiryDate || null,
+    signatory_name: signatoryName.trim(),
+    signatory_title: signatoryTitle.trim(),
+    pdf_url: pdfUrl,
+    verify_url: verifyUrl,
+    status: 'active',
+    ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+  }
+  const issuerColumns = {
+    issued_by_user_id: issuedBy?.userId || null,
+    issued_by_member_id: issuedBy?.memberId || null,
+  }
+
+  let { data: certRecord, error: certError } = await supabaseAdmin
     .from('certificates')
-    .insert({
-      cert_id: certId,
-      institution_id: institutionId,
-      earner_id: earnerId,
-      course_title: courseTitle.trim(),
-      issue_date: issueDate || new Date().toISOString().split('T')[0],
-      expiry_date: expiryDate || null,
-      signatory_name: signatoryName.trim(),
-      signatory_title: signatoryTitle.trim(),
-      pdf_url: pdfUrl,
-      verify_url: verifyUrl,
-      status: 'active',
-    })
+    .insert({ ...certRow, ...issuerColumns })
     .select()
     .single()
+
+  // Migration 0008 (issued_by_*) not applied yet: save without them.
+  if (isMissingColumnError(certError)) {
+    ;({ data: certRecord, error: certError } = await supabaseAdmin
+      .from('certificates')
+      .insert(certRow)
+      .select()
+      .single())
+  }
+
+  // A concurrent request with the same Idempotency-Key saved first: drop
+  // our duplicate PDF and let the caller return the saved certificate.
+  if (idempotencyKey && certError?.code === '23505' && /idempotency/.test(certError.message)) {
+    await supabaseAdmin.storage.from('certificates').remove([storagePath])
+    const replay = new Error('Certificate already issued for this Idempotency-Key.')
+    replay.code = 'IDEMPOTENT_REPLAY'
+    throw replay
+  }
 
   if (certError) throw new Error(`Failed to save certificate: ${certError.message}`)
 
   if (cohortId) {
-    await supabaseAdmin
+    // By member row when known, else by earner (issue with a cohortId).
+    let link = supabaseAdmin
       .from('cohort_members')
       .update({ status: 'completed', cert_id: certRecord.id, completed_at: new Date().toISOString() })
       .eq('cohort_id', cohortId)
-      .eq('earner_id', earnerId)
+    link = cohortMemberId ? link.eq('id', cohortMemberId) : link.eq('earner_id', earnerId)
+    const { error: linkError } = await link
+    if (linkError) console.error('[generate] Cohort member not linked to certificate:', linkError.message)
   }
 
   return {
@@ -427,6 +475,7 @@ export async function generateCertificateForEarner({
     earnerName: earnerName.trim(),
     courseTitle: courseTitle.trim(),
     issueDate: certRecord.issue_date,
+    expiryDate: certRecord.expiry_date,
     status: 'active',
   }
 }

@@ -7,15 +7,9 @@
 // ============================================================
 
 import { supabaseAdmin } from '../../../lib/supabaseAdmin'
-import { requireAdmin } from '../../../lib/apiAuth'
+import { resolveActor } from '../../../lib/apiAuth'
 import { DEFAULT_TEMPLATE_CONFIG, isMissingColumnError } from '../../../lib/templateOptions'
-
-const PLAN_LIMITS = {
-  starter: 50,
-  growth: 500,
-  scale: 2000,
-  enterprise: Infinity,
-}
+import { planLimitFor } from '../../../lib/services/planUsage'
 
 // Cert-visible profile fields — the ones an institution needs filled in
 // before its certificates look right to a recipient.
@@ -50,7 +44,7 @@ function isTemplateCustomized(config) {
 }
 
 export async function GET(request) {
-  const auth = await requireAdmin(request)
+  const auth = await resolveActor(request)
   if (auth instanceof Response) return auth
   const { institutionId } = auth
 
@@ -83,7 +77,7 @@ export async function GET(request) {
       name: institution.name,
       planTier: institution.plan_tier,
       certsThisMonth: institution.certs_issued_this_month,
-      planLimit: PLAN_LIMITS[institution.plan_tier],
+      planLimit: planLimitFor(institution.plan_tier),
     },
     setup: {
       profileComplete: Boolean(

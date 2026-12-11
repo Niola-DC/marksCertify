@@ -1,4 +1,6 @@
 import { supabaseAdmin } from './supabaseAdmin'
+import { SCHOOL_KEY_PREFIX, resolveSchoolActor } from './partnerAuth'
+import { EDITOR_TOKEN_PREFIX, resolveEditorActor } from './editorLinks'
 
 // requireAdmin() runs on every admin API call, and each check is normally
 // two sequential network round-trips (verify token with Supabase Auth,
@@ -24,16 +26,44 @@ function startSweeper() {
   sweepTimer.unref?.()
 }
 
-// Resolves the Bearer token on a request to { user, institutionId }.
+// Resolves the Bearer token on a request to an "actor" — who is acting,
+// for which institution, through which channel:
+//
+//   { actorId, user, institutionId, role, channel }
+//
+// Services take this actor as their first argument instead of a raw
+// request, so the same service serves every channel:
+//
+//   'dashboard'      a Supabase Auth session (school admin in our UI)
+//   '<partner>-api'  a school credential (mcsk_…) from a partner's
+//                    servers, e.g. 'abstopiq-api'; the MCP endpoint
+//                    passes channelSuffix 'mcp' → 'abstopiq-mcp'
+//
+// School credentials are only accepted when the route opts in with
+// { school: true } — the /api/v1 partner routes. Dashboard routes keep
+// their dashboard-only response shapes.
+//
 // Returns a Response on any auth failure — callers should check
 // `if (result instanceof Response) return result` before using it.
-export async function requireAdmin(request) {
+export async function resolveActor(request, { school = false, editor = false, channelSuffix } = {}) {
   const authHeader = request.headers.get('Authorization')
   if (!authHeader?.startsWith('Bearer ')) {
     return Response.json({ error: 'Unauthorised' }, { status: 401 })
   }
 
   const token = authHeader.replace('Bearer ', '')
+
+  if (token.startsWith(SCHOOL_KEY_PREFIX)) {
+    if (!school) return Response.json({ error: 'School credentials are only accepted on /api/v1 routes.' }, { status: 401 })
+    return resolveSchoolActor(request, token, { channelSuffix })
+  }
+
+  // Design-editor session from a signed link (lib/editorLinks.js); only
+  // the design routes opt in.
+  if (token.startsWith(EDITOR_TOKEN_PREFIX)) {
+    if (!editor) return Response.json({ error: 'Editor sessions are only accepted by the design editor.' }, { status: 401 })
+    return resolveEditorActor(token)
+  }
 
   const cached = cache.get(token)
   if (cached && Date.now() < cached.expiresAt) {
@@ -69,8 +99,18 @@ export async function requireAdmin(request) {
     return Response.json({ error: 'Temporarily unable to reach the server. Please try again.' }, { status: 503 })
   }
 
-  const result = { user, institutionId: adminRecord.institution_id, role: adminRecord.role }
+  const result = {
+    actorId: user.id,
+    user,
+    institutionId: adminRecord.institution_id,
+    role: adminRecord.role,
+    channel: 'dashboard',
+  }
   startSweeper()
   cache.set(token, { result, expiresAt: Date.now() + CACHE_TTL_MS })
   return result
 }
+
+// Kept so routes not yet moved onto the service layer keep working
+// unchanged. New code should call resolveActor.
+export const requireAdmin = resolveActor

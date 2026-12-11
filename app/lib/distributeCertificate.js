@@ -15,8 +15,8 @@
 
 import { supabaseAdmin } from './supabaseAdmin'
 import { Resend } from 'resend'
-
-const EMAIL_FROM = process.env.RESEND_FROM || 'MarksCertify <onboarding@resend.dev>'
+import { badRequest, forbidden, notFound } from './services/errors'
+import { emailFrom, isWhiteLabel } from './branding'
 
 // Created on first send, not at module load: `new Resend(undefined)` throws
 // "Missing API key", and `next build` evaluates this module while
@@ -38,46 +38,53 @@ function resend() {
 // row. Throws on lookup/ownership/state failures — callers decide how to
 // surface that (HTTP status mapping, or just logging for a background
 // auto-distribute triggered by cohort completion).
-export async function distributeCertificate({ certId, institutionId }) {
+export async function distributeCertificate({ certId, institutionId, sentBy }) {
   const { data: cert, error: certError } = await supabaseAdmin
     .from('certificates')
     .select(`
       id, cert_id, course_title, issue_date, pdf_url, verify_url, status, institution_id,
       earners ( full_name, email, phone_number ),
-      institutions ( id, name )
+      institutions ( id, name, logo_url, contact_email, partner_id, addons )
     `)
     .eq('cert_id', certId.toUpperCase())
     .single()
 
   if (certError || !cert) {
-    throw new Error('Certificate not found.')
+    throw notFound('Certificate not found.')
   }
 
   if (cert.institution_id !== institutionId) {
-    throw new Error('Forbidden.')
+    throw forbidden()
   }
 
   if (cert.status === 'revoked') {
-    throw new Error('Cannot distribute a revoked certificate.')
+    throw badRequest('Cannot distribute a revoked certificate.')
   }
 
   const results = { email: null, whatsapp: null }
+  const whiteLabel = isWhiteLabel(cert.institutions)
 
   // ── Send Email ────────────────────────────────────────
   if (cert.earners.email) {
     try {
+      // White-label: sent in the school's name, and replies go to the
+      // school rather than to the platform's sending address.
+      const replyTo = whiteLabel && cert.institutions.contact_email ? cert.institutions.contact_email : undefined
       const { error: sendError } = await resend().emails.send({
-        from: EMAIL_FROM,
+        from: emailFrom(cert.institutions),
+        ...(replyTo ? { replyTo } : {}),
         to: cert.earners.email,
         subject: `Your Certificate — ${cert.course_title}`,
         html: buildEmailTemplate({
           earnerName:      cert.earners.full_name,
           courseTitle:     cert.course_title,
           institutionName: cert.institutions.name,
+          institutionLogo: cert.institutions.logo_url,
           issueDate:       cert.issue_date,
           pdfUrl:          cert.pdf_url,
           verifyUrl:       cert.verify_url,
-          certId:          cert.cert_id
+          certId:          cert.cert_id,
+          whiteLabel,
         })
       })
 
@@ -119,7 +126,8 @@ export async function distributeCertificate({ certId, institutionId }) {
           institutionName: cert.institutions.name,
           pdfUrl:          cert.pdf_url,
           verifyUrl:       cert.verify_url,
-          certId:          cert.cert_id
+          certId:          cert.cert_id,
+          whiteLabel,
         })
 
         // Numbers are expected in local Nigerian format (e.g. "08012345678")
@@ -152,6 +160,18 @@ export async function distributeCertificate({ certId, institutionId }) {
             .update({ whatsapp_sent: true, whatsapp_sent_at: new Date().toISOString(), whatsapp_error: null })
             .eq('id', cert.id)
           results.whatsapp = 'sent'
+
+          // Each WhatsApp message is billable (Meta charges per message).
+          // Email is free, so it isn't recorded. Migration 0009 adds the
+          // table; before that, the insert just fails and is logged.
+          const { error: usageError } = await supabaseAdmin.from('usage_ledger').insert({
+            institution_id: cert.institution_id,
+            kind: 'whatsapp',
+            certificate_id: cert.id,
+            member_id: sentBy?.memberId || null,
+            user_id: sentBy?.userId || null,
+          })
+          if (usageError) console.error('[distribute] WhatsApp usage not recorded:', usageError.message)
         } else {
           const errData = await twilioResponse.json()
           console.error('[distribute] WhatsApp failed:', errData)
@@ -181,7 +201,26 @@ export async function distributeCertificate({ certId, institutionId }) {
 
 
 // ── Email HTML template ───────────────────────────────────────
-function buildEmailTemplate({ earnerName, courseTitle, institutionName, issueDate, pdfUrl, verifyUrl, certId }) {
+export function buildEmailTemplate({ earnerName, courseTitle, institutionName, institutionLogo, issueDate, pdfUrl, verifyUrl, certId, whiteLabel }) {
+  // Names come from schools and partner platforms: escape everything
+  // that lands in the HTML so a name can't inject markup or links.
+  const e = escapeHtml
+  earnerName = e(earnerName)
+  courseTitle = e(courseTitle)
+  institutionName = e(institutionName)
+  certId = e(certId)
+  pdfUrl = e(pdfUrl)
+  verifyUrl = e(verifyUrl)
+  const logoUrl = /^https:\/\//.test(institutionLogo || '') ? e(institutionLogo) : null
+  const brandLine = (text) =>
+    `<p style="margin:0;font-size:11px;letter-spacing:4px;text-transform:uppercase;color:#B8962E;">${text}</p>`
+  const headerHtml = whiteLabel
+    ? (logoUrl ? `<img src="${logoUrl}" alt="${institutionName}" height="40" style="display:block;margin:0 auto 10px;max-height:40px;" />` : '') + brandLine(institutionName)
+    : brandLine('MarksCertify')
+  const footerText = whiteLabel
+    ? `Issued by ${institutionName}`
+    : `Issued by ${institutionName} via MarksCertify · markscertify.com`
+
   const formattedDate = new Date(issueDate).toLocaleDateString('en-NG', {
     day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'
   })
@@ -201,9 +240,7 @@ function buildEmailTemplate({ earnerName, courseTitle, institutionName, issueDat
         <!-- Header -->
         <tr>
           <td style="background:#0D0D0D;padding:32px 40px;text-align:center;border-bottom:2px solid #B8962E;">
-            <p style="margin:0;font-size:11px;letter-spacing:4px;text-transform:uppercase;color:#B8962E;">
-              MarksCertify
-            </p>
+            ${headerHtml}
           </td>
         </tr>
 
@@ -259,7 +296,7 @@ function buildEmailTemplate({ earnerName, courseTitle, institutionName, issueDat
         <tr>
           <td style="padding:20px 40px;border-top:1px solid rgba(184,150,46,0.2);text-align:center;">
             <p style="margin:0;font-size:11px;color:rgba(255,255,255,0.2);">
-              Issued by ${institutionName} via MarksCertify · markscertify.com
+              ${footerText}
             </p>
           </td>
         </tr>
@@ -274,7 +311,8 @@ function buildEmailTemplate({ earnerName, courseTitle, institutionName, issueDat
 
 
 // ── WhatsApp message template ─────────────────────────────────
-function buildWhatsAppMessage({ earnerName, courseTitle, institutionName, pdfUrl, verifyUrl, certId }) {
+export function buildWhatsAppMessage({ earnerName, courseTitle, institutionName, pdfUrl, verifyUrl, certId, whiteLabel }) {
+  const signOff = whiteLabel ? '' : '\n\n_Issued via MarksCertify_'
   return `🎉 *Congratulations, ${earnerName}!*
 
 Your certificate from *${institutionName}* is ready.
@@ -288,7 +326,14 @@ ${pdfUrl}
 ✅ *Verify this certificate:*
 ${verifyUrl}
 
-Anyone can scan the QR code on your certificate or visit the verify link above to confirm it is authentic.
+Anyone can scan the QR code on your certificate or visit the verify link above to confirm it is authentic.${signOff}`
+}
 
-_Issued via MarksCertify_`
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 }

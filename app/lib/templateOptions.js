@@ -191,6 +191,8 @@ export function sanitizeCustomDesignFields(raw) {
 // custom_design_* (0006, 0007) hasn't been applied to this database yet.
 // Lets the read paths degrade to defaults ("nothing configured") instead
 // of surfacing a raw SQL error as a 500 while those migrations roll out.
+// PGRST204 is PostgREST's version of the same thing on an insert or
+// update ("Could not find the 'x' column of 't' in the schema cache").
 export function isMissingColumnError(error) {
-  return error?.code === '42703' || /column\b.*\bdoes not exist/i.test(error?.message || '')
+  return error?.code === '42703' || error?.code === 'PGRST204' || /column\b.*\bdoes not exist/i.test(error?.message || '')
 }
